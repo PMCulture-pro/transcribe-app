@@ -15,7 +15,6 @@ NC='\033[0m' # No Color
 # Вспомогательные функции прогресса
 SPINNER_CHARS='|/-\\'
 HEARTBEAT_PID=""
-LOG_FOLLOW_PID=""
 
 stop_background_progress() {
     if [ -n "$HEARTBEAT_PID" ] && kill -0 "$HEARTBEAT_PID" 2>/dev/null; then
@@ -23,29 +22,9 @@ stop_background_progress() {
         wait "$HEARTBEAT_PID" 2>/dev/null || true
         HEARTBEAT_PID=""
     fi
-    if [ -n "$LOG_FOLLOW_PID" ] && kill -0 "$LOG_FOLLOW_PID" 2>/dev/null; then
-        kill "$LOG_FOLLOW_PID" 2>/dev/null || true
-        wait "$LOG_FOLLOW_PID" 2>/dev/null || true
-        LOG_FOLLOW_PID=""
-    fi
 }
 
 trap stop_background_progress EXIT INT TERM
-
-start_log_follow() {
-    # Показываем только релевантные строки про CLT/softwareupdate
-    # Без блокировки — будет убито по завершению
-    if command -v sudo >/dev/null 2>&1; then
-        sudo -n true 2>/dev/null || true
-        sudo tail -n0 -F /var/log/install.log 2>/dev/null | \
-        grep --line-buffered -E "Command Line Tools|softwareupdate|CLTools|Installing|Downloaded|Verifying" &
-        LOG_FOLLOW_PID=$!
-    else
-        tail -n0 -F /var/log/install.log 2>/dev/null | \
-        grep --line-buffered -E "Command Line Tools|softwareupdate|CLTools|Installing|Downloaded|Verifying" &
-        LOG_FOLLOW_PID=$!
-    fi
-}
 
 start_heartbeat() {
     local title="$1"
@@ -96,7 +75,8 @@ DIAR_SEG_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-se
 DIAR_SEG_TAR_SHA256="24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488"
 DIAR_SEG_SHA256="220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079"
 DIAR_EMB_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx"
-DIAR_EMB_SHA256="e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012"
+# Ассет перезалит в релизе sherpa-onnx 2026-12-07 — хеш сверен с digest, который отдаёт GitHub API.
+DIAR_EMB_SHA256="ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b"
 MODEL_SIZE="3.0 GB"
 FFMPEG_SIZE="95 MB"
 TOTAL_SIZE="3.1 GB"
@@ -204,20 +184,18 @@ if ! command -v brew &> /dev/null; then
         
         if [[ $REPLY =~ ^[YyДд]$ ]]; then
             echo "Запускаю установку Homebrew. Это может установить Xcode Command Line Tools."
-            echo "Показываю живой лог softwareupdate и индикатор времени..."
-            start_log_follow
-            start_heartbeat "  Установка Homebrew/CLT идёт"
+            echo "Homebrew попросит пароль администратора (символы при вводе не видны) и Enter."
+            echo ""
 
-            # Запускаем скрипт установки в фоне, чтобы параллельно показывать прогресс
-            (
-                /bin/bash "$BREW_INSTALL_SCRIPT"
-            ) &
-            BREW_BOOTSTRAP_PID=$!
-            wait "$BREW_BOOTSTRAP_PID"
-
-            # Очищаем прогресс-индикаторы
-            stop_background_progress
-            echo -e "\r${GREEN}✓ Установка Homebrew завершена${NC}                               "
+            # Только в переднем плане: фоновому процессу недоступен терминал (stdin не TTY),
+            # Homebrew уходит в non-interactive режим и не может спросить пароль sudo —
+            # установка висит на «Checking for sudo access» бесконечно.
+            if ! /bin/bash "$BREW_INSTALL_SCRIPT" </dev/tty; then
+                rm -f "$BREW_INSTALL_SCRIPT"
+                echo -e "${RED}Установка Homebrew не удалась. Установите его вручную (https://brew.sh) и запустите скрипт снова.${NC}"
+                exit 1
+            fi
+            echo -e "${GREEN}✓ Установка Homebrew завершена${NC}"
             rm -f "$BREW_INSTALL_SCRIPT"
             
             # Добавляем Homebrew в PATH для Apple Silicon
