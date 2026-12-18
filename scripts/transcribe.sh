@@ -7,11 +7,12 @@
 #     временем старта, оценкой длительности и ожидаемым временем завершения
 #     (расширение .txt — чтобы открывался Quick Look / пробелом).
 #   • По завершении рядом появляются результаты: "<имя.ext>.whisper.txt" (Whisper) и/или
-#     "<имя.ext>.gigaam.txt" (GigaAM v3 E2E-RNN-T) — одно и то же аудио, распознанное
-#     двумя независимыми сетями. .InProgress.txt удаляется (если удалить не удалось —
+#     "<имя.ext>.gigaam.txt" (GigaAM v3 E2E-RNN-T) и/или "<имя.ext>.gigaam-v4.txt"
+#     (GigaAM v4 RNN-T, GIGAAM_MODEL=v4|both) — одно и то же аудио, распознанное
+#     независимыми сетями. .InProgress.txt удаляется (если удалить не удалось —
 #     остаётся, пользователь уберёт сам).
 #   • Оценка времени самообучающаяся: реальная скорость машины запоминается
-#     отдельно для каждого движка (last_speed_factor, last_speed_factor_gigaam).
+#     отдельно для каждого движка (last_speed_factor, last_speed_factor_gigaam[_v4]).
 #   • Настройки берутся из env-переменных, а если их нет — из файла settings.txt
 #     рядом с моделями (так настройки действуют и для правого клика в Finder).
 #
@@ -34,7 +35,7 @@ SETTINGS_FILE="$INSTALL_DIR/settings.txt"      # пользовательски�
 # записать в settings.txt. Приоритет: env из командной строки > файл > умолчания ниже.
 # Файл НЕ исполняется как shell: читаются только строки КЛЮЧ=значение с известными
 # ключами (опечатка или мусор в файле не сломают запуск).
-SETTING_KEYS="ENGINE MODEL TRANSCRIBE_LANG QUALITY VAD TIMESTAMPS READABLE PARA_GAP PARA_MAX WRAP_WIDTH STRIP_FILLERS WHISPER_CLEANUP GIGAAM_DEVICE SPEAKERS"
+SETTING_KEYS="ENGINE MODEL TRANSCRIBE_LANG QUALITY VAD TIMESTAMPS READABLE PARA_GAP PARA_MAX WRAP_WIDTH STRIP_FILLERS WHISPER_CLEANUP GIGAAM_DEVICE GIGAAM_MODEL SPEAKERS"
 
 write_settings_template() {  # создаёт шаблон, если файла ещё нет (существующий не трогаем)
     [ -e "$SETTINGS_FILE" ] && return 0
@@ -84,6 +85,10 @@ write_settings_template() {  # создаёт шаблон, если файла 
 
 # Где считать GigaAM: auto (GPU с откатом на CPU) | mps | cpu
 #GIGAAM_DEVICE=auto
+
+# Модель GigaAM: v3 (по умолчанию) | v4 (новее, нужна установка с WITH_GIGAAM_V4=1) |
+# both — обе: рядом «<имя>.gigaam.txt» (v3) и «<имя>.gigaam-v4.txt» (v4) для сравнения
+#GIGAAM_MODEL=v3
 SETTINGS_EOF
 }
 
@@ -157,9 +162,10 @@ GIGAAM_DEVICE="${GIGAAM_DEVICE:-auto}"
 GIGAAM_PY="$INSTALL_DIR/gigaam/venv/bin/python"
 GIGAAM_RUNNER="$INSTALL_DIR/bin/gigaam_transcribe.py"
 GIGAAM_MODELS_DIR="$INSTALL_DIR/models/gigaam"
-GIGAAM_STATE_FILE="$INSTALL_DIR/last_speed_factor_gigaam"
 GIGAAM_SEED_FACTOR="8.0"
-GIGAAM_LABEL="GigaAM v3 E2E-RNN-T"
+# Модель GigaAM: v3 (v3_e2e_rnnt, по умолчанию) | v4 (v4_rnnt, голова e2e — с пунктуацией)
+#   | both — обе по очереди, каждая в свой файл (.gigaam.txt и .gigaam-v4.txt) для сравнения.
+GIGAAM_MODEL="${GIGAAM_MODEL:-v3}"
 # FEAT-5: SPEAKERS — разметка по спикерам (диаризация). 0 — выкл (по умолчанию);
 #   auto — число спикеров определяется само; N — точное число (надёжнее, если известно).
 #   Работает в Python-окружении GigaAM (sherpa-onnx + модели pyannote-3.0/WeSpeaker).
@@ -199,8 +205,7 @@ INPUT_NAME=$(basename "$INPUT_FILE")
 # Суффикс движка — по аналогии с .gigaam.txt: сразу видно, какая сеть писала файл.
 OUTPUT_NAME="${INPUT_NAME}.whisper.txt"          # результат Whisper
 OUTPUT_TXT="$INPUT_DIR/${OUTPUT_NAME}"
-GIGAAM_OUTPUT_NAME="${INPUT_NAME}.gigaam.txt"    # результат GigaAM
-GIGAAM_OUTPUT_TXT="$INPUT_DIR/${GIGAAM_OUTPUT_NAME}"
+# Результаты GigaAM — см. gigaam_spec ниже: v3 → .gigaam.txt, v4 → .gigaam-v4.txt.
 PROGRESS_TXT="$INPUT_DIR/${INPUT_NAME}.InProgress.txt"
 
 # --- Выбор движков -----------------------------------------------------------
@@ -224,6 +229,38 @@ if [ "$RUN_GIGAAM" = "1" ] && ! gigaam_available; then
         notify "Ошибка транскрибации" "GigaAM не установлен: запустите install.sh с WITH_GIGAAM=1"
         exit 1
     fi
+fi
+
+# --- Модели GigaAM: v3 | v4 | both -------------------------------------------
+# gigaam_spec v3|v4 — параметры одной модели: id для раннера, подпись, файл результата,
+# файл выученной скорости, база временных файлов, лог.
+gigaam_spec() {
+    case "$1" in
+        v4) G_ID="v4_rnnt";     G_LABEL="GigaAM v4 RNN-T";     G_SUFFIX="gigaam-v4"; G_TAG="_v4" ;;
+        *)  G_ID="v3_e2e_rnnt"; G_LABEL="GigaAM v3 E2E-RNN-T"; G_SUFFIX="gigaam";    G_TAG="" ;;
+    esac
+    G_OUT_NAME="${INPUT_NAME}.${G_SUFFIX}.txt"
+    G_OUT_TXT="$INPUT_DIR/${G_OUT_NAME}"
+    G_STATE="$INSTALL_DIR/last_speed_factor_gigaam${G_TAG}"
+    G_TEMP="${TEMP_DIR:-${TMPDIR:-/tmp}}/transcribe_$$_gigaam${G_TAG}"
+    G_LOG="$LOG_DIR/last_gigaam${G_TAG}.log"
+}
+# v4 доступна, если установщик (WITH_GIGAAM_V4=1) скачал веса и оба токенизатора;
+# без них раннер полез бы качать ~490 МБ прямо из Finder — молча и надолго.
+gigaam_v4_available() {
+    [ -f "$GIGAAM_MODELS_DIR/v4_rnnt.ckpt" ] \
+        && [ -f "$GIGAAM_MODELS_DIR/v4_rnnt_e2e_tokenizer.model" ] \
+        && [ -f "$GIGAAM_MODELS_DIR/v4_rnnt_raw_tokenizer.model" ]
+}
+case "$GIGAAM_MODEL" in
+    v4)   GIGAAM_KEYS="v4" ;;
+    both) GIGAAM_KEYS="v3 v4" ;;
+    *)    GIGAAM_MODEL="v3"; GIGAAM_KEYS="v3" ;;
+esac
+if [ "$RUN_GIGAAM" = "1" ] && [ "$GIGAAM_MODEL" != "v3" ] && ! gigaam_v4_available; then
+    # Как с turbo у Whisper: не падаем, откатываемся на v3.
+    notify "Transcribe" "GigaAM v4 не установлена — использую v3 (установка: WITH_GIGAAM_V4=1)"
+    GIGAAM_KEYS="v3"
 fi
 
 # --- Спикеры (FEAT-5) --------------------------------------------------------
@@ -293,11 +330,13 @@ fi
 TEMP_DIR="${TMPDIR:-/tmp}"
 TEMP_AUDIO="$TEMP_DIR/transcribe_$$.wav"
 TEMP_WHISPER="$TEMP_DIR/transcribe_$$_whisper"   # база временных файлов Whisper (.txt/.srt/.body/.removed)
-TEMP_GIGAAM="$TEMP_DIR/transcribe_$$_gigaam"     # база временных файлов GigaAM (.txt/.srt/.body/.meta)
+# База временных файлов GigaAM (.txt/.srt/.body/.meta) — своя у каждой модели, см. gigaam_spec.
 TEMP_TURNS="$TEMP_DIR/transcribe_$$.turns"       # диаризация: начало<TAB>конец<TAB>спикер
 cleanup() {
     rm -f "$TEMP_AUDIO" "$TEMP_TURNS"
-    for b in "$TEMP_WHISPER" "$TEMP_GIGAAM"; do rm -f "$b.txt" "$b.srt" "$b.body" "$b.meta" "$b.removed" "$b.vad"; done
+    for b in "$TEMP_WHISPER" "$TEMP_DIR/transcribe_$$_gigaam" "$TEMP_DIR/transcribe_$$_gigaam_v4"; do
+        rm -f "$b.txt" "$b.srt" "$b.body" "$b.meta" "$b.removed" "$b.vad"
+    done
 }
 trap cleanup EXIT
 
@@ -349,7 +388,12 @@ update_factor() {  # $1 файл состояния, $2 длительность
 
 EST_WHISPER=0; EST_GIGAAM=0
 [ "$RUN_WHISPER" = "1" ] && EST_WHISPER=$(est_secs "$DUR_INT" "$(read_factor "$STATE_FILE" "$SEED_FACTOR")")
-[ "$RUN_GIGAAM" = "1" ]  && EST_GIGAAM=$(est_secs "$DUR_INT" "$(read_factor "$GIGAAM_STATE_FILE" "$GIGAAM_SEED_FACTOR")")
+if [ "$RUN_GIGAAM" = "1" ]; then
+    for k in $GIGAAM_KEYS; do
+        gigaam_spec "$k"
+        EST_GIGAAM=$((EST_GIGAAM + $(est_secs "$DUR_INT" "$(read_factor "$G_STATE" "$GIGAAM_SEED_FACTOR")")))
+    done
+fi
 EST_DIARIZE=0
 [ "$RUN_DIARIZE" = "1" ] && EST_DIARIZE=$(est_secs "$DUR_INT" 20)   # ~20× realtime на Apple Silicon
 EST_SECS=$((EST_WHISPER + EST_GIGAAM + EST_DIARIZE))
@@ -363,8 +407,11 @@ FINISH_HUMAN=$(date -r $((START_EPOCH + EST_SECS)) '+%Y-%m-%d %H:%M:%S')
 ENGINES_LABEL=""; EXPECTED_FILES=""
 if [ "$RUN_WHISPER" = "1" ]; then ENGINES_LABEL="$MODEL_LABEL"; EXPECTED_FILES="«${OUTPUT_NAME}»"; fi
 if [ "$RUN_GIGAAM" = "1" ]; then
-    ENGINES_LABEL="${ENGINES_LABEL:+$ENGINES_LABEL + }$GIGAAM_LABEL"
-    EXPECTED_FILES="${EXPECTED_FILES:+$EXPECTED_FILES и }«${GIGAAM_OUTPUT_NAME}»"
+    for k in $GIGAAM_KEYS; do
+        gigaam_spec "$k"
+        ENGINES_LABEL="${ENGINES_LABEL:+$ENGINES_LABEL + }$G_LABEL"
+        EXPECTED_FILES="${EXPECTED_FILES:+$EXPECTED_FILES и }«${G_OUT_NAME}»"
+    done
 fi
 [ "$RUN_DIARIZE" = "1" ] && ENGINES_LABEL="$ENGINES_LABEL + спикеры"
 
@@ -450,17 +497,18 @@ run_whisper() {  # результат в "$TEMP_WHISPER.txt" (+ .srt); код 0 
     [ "$st" -eq 0 ] && [ -f "${TEMP_WHISPER}.txt" ]
 }
 
-run_gigaam() {  # результат в "$TEMP_GIGAAM.txt" (+ .srt, .meta); код 0 = успех
-    : > "$LOG_DIR/last_gigaam.log"
+run_gigaam() {  # модель — из gigaam_spec: результат в "$G_TEMP.txt" (+ .srt, .meta); код 0 = успех
+    : > "$G_LOG"
     "${CAFFEINATE[@]}" "$GIGAAM_PY" "$GIGAAM_RUNNER" \
         --wav "$TEMP_AUDIO" \
-        --out "$TEMP_GIGAAM" \
+        --out "$G_TEMP" \
+        --model "$G_ID" \
         --models-dir "$GIGAAM_MODELS_DIR" \
         --device "$GIGAAM_DEVICE" \
         "${GIGAAM_TURNS_ARGS[@]}" \
-        "${GIGAAM_SRT_ARGS[@]}" 2>&1 | pipe_progress "GigaAM" "$LOG_DIR/last_gigaam.log"
+        "${GIGAAM_SRT_ARGS[@]}" 2>&1 | pipe_progress "$G_LABEL" "$G_LOG"
     local st=${PIPESTATUS[0]}
-    [ "$st" -eq 0 ] && [ -f "${TEMP_GIGAAM}.txt" ]
+    [ "$st" -eq 0 ] && [ -f "${G_TEMP}.txt" ]
 }
 
 run_diarize() {  # результат в "$TEMP_TURNS"; код 0 = успех
@@ -902,20 +950,23 @@ if [ "$RUN_WHISPER" = "1" ]; then
 fi
 
 if [ "$RUN_GIGAAM" = "1" ]; then
-    G_START_EPOCH=$(date +%s); G_START_HUMAN=$(date '+%Y-%m-%d %H:%M:%S')
-    if run_gigaam; then
-        G_ELAPSED=$(( $(date +%s) - G_START_EPOCH ))
-        postprocess "$TEMP_GIGAAM" gigaam
-        G_DEVICE=$(sed -n 's/^device=//p' "${TEMP_GIGAAM}.meta" 2>/dev/null)
-        write_result "$TEMP_GIGAAM" "$GIGAAM_OUTPUT_TXT" \
-            "$GIGAAM_LABEL (язык: ru, устройство: ${G_DEVICE:-?})" \
-            "$G_START_HUMAN" "$(date '+%Y-%m-%d %H:%M:%S')" "$(fmt_hms "$G_ELAPSED")" \
-            "" "$SPEAKERS_NOTE"
-        update_factor "$GIGAAM_STATE_FILE" "$DUR_INT" "$G_ELAPSED"
-        DONE_FILES="${DONE_FILES:+$DONE_FILES, }«${GIGAAM_OUTPUT_NAME}»"
-    else
-        FAILED="${FAILED:+$FAILED, }GigaAM"
-    fi
+    for k in $GIGAAM_KEYS; do
+        gigaam_spec "$k"
+        G_START_EPOCH=$(date +%s); G_START_HUMAN=$(date '+%Y-%m-%d %H:%M:%S')
+        if run_gigaam; then
+            G_ELAPSED=$(( $(date +%s) - G_START_EPOCH ))
+            postprocess "$G_TEMP" gigaam
+            G_DEVICE=$(sed -n 's/^device=//p' "${G_TEMP}.meta" 2>/dev/null)
+            write_result "$G_TEMP" "$G_OUT_TXT" \
+                "$G_LABEL (язык: ru, устройство: ${G_DEVICE:-?})" \
+                "$G_START_HUMAN" "$(date '+%Y-%m-%d %H:%M:%S')" "$(fmt_hms "$G_ELAPSED")" \
+                "" "$SPEAKERS_NOTE"
+            update_factor "$G_STATE" "$DUR_INT" "$G_ELAPSED"
+            DONE_FILES="${DONE_FILES:+$DONE_FILES, }«${G_OUT_NAME}»"
+        else
+            FAILED="${FAILED:+$FAILED, }$G_LABEL"
+        fi
+    done
 fi
 
 ELAPSED=$(( $(date +%s) - START_EPOCH ))

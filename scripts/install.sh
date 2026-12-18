@@ -62,11 +62,20 @@ RAW_SCRIPTS_URL="https://raw.githubusercontent.com/PMCulture-pro/transcribe-app/
 # GigaAM v3 E2E-RNN-T (опционально, WITH_GIGAAM=1) — вторая нейросеть для двойной
 # расшифровки. Пакет ставится с GitHub (на PyPI лежит устаревшая 0.1.0 под torch ≤ 2.5)
 # и закреплён на коммите; веса — с CDN Sber, md5 — из gigaam/__init__.py (_MODEL_HASHES).
-GIGAAM_GIT="git+https://github.com/salute-developers/GigaAM.git@7447938d791c4f3e643386ee22c33777004293a5"
+# Коммит 323ca69 (gigaam 1.0.0) — первый с GigaAM v4; v3 на нём даёт тот же текст.
+GIGAAM_GIT="git+https://github.com/salute-developers/GigaAM.git@323ca6982c2238f9a7dd728e769dce09e1bcb908"
 GIGAAM_CDN="https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM"
 GIGAAM_CKPT_MD5="2730de7545ac43ad256485a462b0a27a"
 GIGAAM_TOKENIZER_SHA256="828c12c991019eef952a960661f25a92d6ad279591e2ea466b4aeddf1d20a18a"
 GIGAAM_SIZE="~1.5 GB"   # venv с PyTorch ~1 ГБ + модель 450 МБ + спикеры ~35 МБ
+# GigaAM v4 RNN-T (опционально, WITH_GIGAAM_V4=1; включает и WITH_GIGAAM=1) — ставится
+# рядом с v3, выбирается GIGAAM_MODEL=v4|both. Две головы (e2e/raw) — два токенизатора.
+# md5 весов — из _MODEL_HASHES пакета; SHA256 токенизаторов сверены при скачивании.
+GIGAAM_V4_CKPT_MD5="af1027b4fa8b306c7aa1974e4b740fe0"
+GIGAAM_V4_E2E_TOK_SHA256="f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39"
+GIGAAM_V4_RAW_TOK_SHA256="dcbe2598d1b374065091832970593a06065d498a43fbb1787de73e180d0556bc"
+GIGAAM_V4_SIZE="~490 MB"
+if [ "${WITH_GIGAAM_V4:-0}" = "1" ]; then WITH_GIGAAM=1; fi
 # Разметка спикеров (FEAT-5, ставится вместе с GigaAM в тот же venv): sherpa-onnx +
 # модели, что внутри pyannote/speaker-diarization-3.1, в ONNX (без токена Hugging Face).
 # Источник — релизы k2-fsa/sherpa-onnx на GitHub; версии и SHA256 закреплены.
@@ -119,6 +128,13 @@ if [ "${WITH_GIGAAM:-0}" = "1" ]; then
     echo "    Размер: $GIGAAM_SIZE (Python-окружение с PyTorch + модель)"
     echo ""
     TOTAL_SIZE="4.6 GB"
+fi
+if [ "${WITH_GIGAAM_V4:-0}" = "1" ]; then
+    echo "  ✓ GigaAM v4 RNN-T (Sber) - новая версия GigaAM рядом с v3; включается"
+    echo "    GIGAAM_MODEL=v4 (или both — обе, для сравнения) в файле настроек"
+    echo "    Размер: $GIGAAM_V4_SIZE"
+    echo ""
+    TOTAL_SIZE="5.1 GB"
 fi
 echo -e "${YELLOW}╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌${NC}"
 echo -e "${GREEN}Общий объем загрузки: ~$TOTAL_SIZE${NC}"
@@ -419,9 +435,41 @@ install_gigaam() {
         fi
     fi
 
+    if [ "${WITH_GIGAAM_V4:-0}" = "1" ]; then
+        install_gigaam_v4 || echo -e "${YELLOW}⚠ GigaAM v4 не скачалась — работает v3. Повторить: WITH_GIGAAM_V4=1 bash install.sh${NC}"
+    fi
+
     # Разметка спикеров: ошибка здесь не валит GigaAM — просто SPEAKERS будет недоступен.
     install_diarization || echo -e "${YELLOW}⚠ Разметка спикеров не установилась — GigaAM и Whisper работают без неё${NC}"
     return 0
+}
+
+install_gigaam_v4() {  # веса v4 (~490 МБ, md5) + токенизаторы голов e2e и raw (SHA256)
+    local ckpt="$GIGAAM_MODELS_DIR/v4_rnnt.ckpt" head sha tok
+    if [ -f "$ckpt" ] && [ "$(md5_of "$ckpt")" = "$GIGAAM_V4_CKPT_MD5" ]; then
+        echo -e "${GREEN}✓ Модель GigaAM v4 уже скачана и проверена${NC}"
+    else
+        echo "  Скачиваю модель GigaAM v4 RNN-T ($GIGAAM_V4_SIZE)..."
+        if curl -fL -C - -# -o "$ckpt" "$GIGAAM_CDN/v4_rnnt.ckpt" && [ "$(md5_of "$ckpt")" = "$GIGAAM_V4_CKPT_MD5" ]; then
+            echo -e "${GREEN}✓ Модель GigaAM v4 скачана (md5 совпадает)${NC}"
+        else
+            rm -f "$ckpt"
+            return 1
+        fi
+    fi
+    for head in e2e raw; do
+        tok="$GIGAAM_MODELS_DIR/v4_rnnt_${head}_tokenizer.model"
+        if [ "$head" = "e2e" ]; then sha="$GIGAAM_V4_E2E_TOK_SHA256"; else sha="$GIGAAM_V4_RAW_TOK_SHA256"; fi
+        [ -s "$tok" ] && verify_sha "$tok" "$sha" && continue
+        if curl -fsSL -o "$tok.part" "$GIGAAM_CDN/v4_rnnt_${head}_tokenizer.model" && verify_sha "$tok.part" "$sha"; then
+            mv "$tok.part" "$tok"
+        else
+            rm -f "$tok.part"
+            echo -e "${YELLOW}⚠ Токенизатор GigaAM v4 ($head) не скачался или не прошёл проверку SHA256${NC}"
+            return 1
+        fi
+    done
+    echo -e "${GREEN}✓ GigaAM v4 готова — включается GIGAAM_MODEL=v4 (или both) в файле настроек${NC}"
 }
 
 install_diarization() {  # sherpa-onnx в venv GigaAM + модели сегментации и эмбеддингов (SHA256)
@@ -1009,6 +1057,9 @@ echo "  5. Текстовый файл появится рядом с исход
 if [ "$GIGAAM_STATUS" = "ok" ]; then
     echo "     Файлов будет два: <имя>.whisper.txt и <имя>.gigaam.txt (GigaAM v3) —"
     echo "     одна запись, два независимых распознавания. Только Whisper: ENGINE=whisper"
+    if [ -f "$GIGAAM_MODELS_DIR/v4_rnnt.ckpt" ]; then
+        echo "     GigaAM v4: GIGAAM_MODEL=v4 → <имя>.gigaam-v4.txt; GIGAAM_MODEL=both — v3 и v4 рядом"
+    fi
 fi
 echo ""
 echo -e "${YELLOW}💡 Совет:${NC} Первая транскрибация может занять больше времени"
