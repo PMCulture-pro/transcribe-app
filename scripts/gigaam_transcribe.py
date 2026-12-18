@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-gigaam_transcribe.py — распознавание WAV (16 кГц, моно) моделью GigaAM v3 E2E-RNN-T.
+gigaam_transcribe.py — распознавание WAV (16 кГц, моно) моделью GigaAM
+(v3 E2E-RNN-T по умолчанию или v4 RNN-T — см. --model).
 
 Вызывается из transcribe.sh интерпретатором из venv (…/Transcribe/gigaam/venv):
 
     python gigaam_transcribe.py --wav in.wav --out /tmp/base [--srt]
-                                [--device auto|mps|cpu] [--model v3_e2e_rnnt]
+                                [--device auto|mps|cpu] [--model v3_e2e_rnnt|v4_rnnt]
+                                [--head e2e|raw]
                                 [--models-dir DIR] [--batch-size N]
                                 [--turns turns.tsv] [--max-gap SEC]
 
@@ -25,6 +27,10 @@ Silero VAD (веса лежат внутри pip-пакета, токен не �
 (иначе реплики через паузу получали бы один таймкод на 15–22 с) и на смене спикера из
 --turns (вывод diarize.py) — так каждый чанк принадлежит одному спикеру, а склейка фраз
 через смену спикера не делается.
+
+Модели: v3_e2e_rnnt — одна «голова», сразу текст с пунктуацией и заглавными. v4_rnnt
+(пакет gigaam ≥ 1.0) — две головы на общем энкодере: e2e (пунктуация, заглавные, цифры)
+и raw (строчные слова без знаков); берём одну, по умолчанию e2e.
 """
 import argparse
 import logging
@@ -46,6 +52,7 @@ MAX_CHUNK_S = 22.0   # как в gigaam.vad_utils.segment_audio_file
 MIN_CHUNK_S = 15.0   # чанк «достаточно длинный» — можно закрывать
 HARD_LIMIT_S = 25.0  # порог .transcribe(); длиннее — режем поровну
 DEFAULT_MODEL = "v3_e2e_rnnt"
+DEFAULT_HEAD = "e2e"  # для двуглавых моделей (v4_rnnt): e2e — с пунктуацией, raw — без
 
 
 def log(msg):
@@ -74,7 +81,13 @@ def speech_regions(wav):
     try:
         # ВАЖНО: импорт silero_vad делает torch.set_num_threads(1) — возвращаем потоки ниже.
         from silero_vad import get_speech_timestamps, load_silero_vad
-        vad = load_silero_vad()
+        try:
+            vad = load_silero_vad()
+        except AttributeError as exc:
+            # torch ≥ 2.16 убрал torch.jit.load (TorchScript), а JIT-веса Silero грузятся через
+            # него. ONNX-веса лежат в том же пакете, onnxruntime ставится вместе с gigaam.
+            log("silero-vad: JIT не загрузился (%r) — беру ONNX-версию" % (exc,))
+            vad = load_silero_vad(onnx=True)
         stamps = get_speech_timestamps(
             wav, vad, sampling_rate=SR, threshold=0.5,
             min_speech_duration_ms=250, min_silence_duration_ms=300,
@@ -177,14 +190,27 @@ def load_model(name, device, models_dir, fp16):
     return gigaam.load_model(name, device=device, download_root=models_dir, fp16_encoder=fp16)
 
 
-def decode(model, encoded, encoded_len, wav_lens):
-    """Список текстов для батча. Основной путь — как в GigaAMASR.transcribe_longform."""
+def is_unknown_model(exc):
+    """Старый пакет gigaam (0.x) не знает имени модели — load_model бросает ValueError."""
+    return isinstance(exc, ValueError) and "not found" in str(exc) and "Available model names" in str(exc)
+
+
+def decode(model, encoded, encoded_len, wav_lens, head=DEFAULT_HEAD):
+    """Список текстов для батча. Основной путь — как в transcribe_longform пакета.
+
+    Двуглавые модели (v4) возвращают {"e2e": [...], "raw": [...]} — берём нужную голову.
+    """
     if hasattr(model, "_decode"):
-        return [text for text, _ in model._decode(encoded, encoded_len, wav_lens, False)]
+        out = model._decode(encoded, encoded_len, wav_lens, False)
+        if isinstance(out, dict):
+            if head not in out:
+                raise ValueError("у модели нет головы %r (есть: %s)" % (head, ", ".join(out)))
+            out = out[head]
+        return [text for text, _ in out]
     return [item[0] for item in model.decoding.decode(model.head, encoded, encoded_len)]
 
 
-def transcribe_chunks(model, wav, chunks, batch_size):
+def transcribe_chunks(model, wav, chunks, batch_size, head=DEFAULT_HEAD):
     device, dtype = model._device, model._dtype
     # По длине — меньше паддинга в батче; результат раскладываем обратно по индексам.
     order = sorted(range(len(chunks)), key=lambda i: chunks[i][1] - chunks[i][0])
@@ -197,7 +223,7 @@ def transcribe_chunks(model, wav, chunks, batch_size):
         pad = torch.nn.utils.rnn.pad_sequence(segs, batch_first=True)
         with torch.inference_mode():
             enc, enc_len = model.forward(pad.to(device).to(dtype), lens.to(device))
-            batch_texts = decode(model, enc, enc_len, lens.to(device))
+            batch_texts = decode(model, enc, enc_len, lens.to(device), head)
         for i, text in zip(idxs, batch_texts):
             texts[i] = " ".join(text.split())
         done += len(idxs)
@@ -271,7 +297,9 @@ def main():
     ap.add_argument("--out", required=True, help="база имени выходных файлов (без расширения)")
     ap.add_argument("--srt", action="store_true", help="дополнительно писать <out>.srt")
     ap.add_argument("--device", default="auto", choices=["auto", "mps", "cpu"])
-    ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--model", default=DEFAULT_MODEL, help="v3_e2e_rnnt (по умолчанию) или v4_rnnt")
+    ap.add_argument("--head", default=DEFAULT_HEAD, choices=["e2e", "raw"],
+                    help="голова двуглавой модели (v4): e2e — с пунктуацией, raw — без")
     ap.add_argument("--models-dir", default=os.path.expanduser("~/.cache/gigaam"))
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--fp16", action="store_true", help="fp16-энкодер на GPU (по умолчанию fp32)")
@@ -308,14 +336,17 @@ def main():
     try:
         model = load_model(args.model, device, args.models_dir, args.fp16 and device != "cpu")
         log("модель %s загружена на %s за %.1f с" % (args.model, device, time.time() - t1))
-        texts = transcribe_chunks(model, wav, chunks, args.batch_size)
+        texts = transcribe_chunks(model, wav, chunks, args.batch_size, args.head)
     except Exception as exc:  # noqa: BLE001
+        if is_unknown_model(exc):
+            raise RuntimeError("модель %s не поддерживается установленным пакетом gigaam — "
+                               "обновите: WITH_GIGAAM_V4=1 install.sh" % args.model) from exc
         if device == "cpu" or args.device != "auto":
             raise
         log("%s не сработал (%r) — повторяю на CPU" % (device, exc))
         device = "cpu"
         model = load_model(args.model, device, args.models_dir, False)
-        texts = transcribe_chunks(model, wav, chunks, args.batch_size)
+        texts = transcribe_chunks(model, wav, chunks, args.batch_size, args.head)
 
     elapsed = time.time() - t0
     if args.no_heal:
@@ -324,7 +355,7 @@ def main():
         items = heal_boundaries(chunks, texts)
     healed = sum(1 for _, _, cont in items if cont)
     write_outputs(args.out, items, args.srt,
-                  {"device": device, "chunks": len(chunks), "model": args.model, "vad": vad_kind,
+                  {"device": device, "chunks": len(chunks), "model": args.model, "head": args.head, "vad": vad_kind,
                    "healed": healed, "elapsed": "%.1f" % elapsed})
     log("склеено разорванных фраз: %d" % healed)
     log("готово: %d чанков за %.1f с (%.1fx realtime)" % (len(chunks), elapsed, total_s / max(elapsed, 1e-6)))
