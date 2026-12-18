@@ -550,6 +550,7 @@ install_script transcribe.sh || exit 1
 # Раннер GigaAM ставим всегда (он маленький): venv можно доставить позже через WITH_GIGAAM=1.
 install_script gigaam_transcribe.py || echo -e "${YELLOW}⚠ gigaam_transcribe.py не получен — GigaAM будет недоступен${NC}"
 install_script diarize.py || echo -e "${YELLOW}⚠ diarize.py не получен — разметка спикеров будет недоступна${NC}"
+install_script dictation_server.py || echo -e "${YELLOW}⚠ dictation_server.py не получен — диктовка будет недоступна${NC}"
 echo -e "${GREEN}✓ Скрипт транскрибации готов${NC}"
 
 # Файл настроек (язык, качество, таймкоды, движки) — шаблон создаётся один раз,
