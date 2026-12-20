@@ -47,3 +47,7 @@ __pycache__/
 # Homebrew
 Brewfile.lock.json
 
+
+# Сборка программы диктовки (Swift)
+dictation/.build/
+dictation/build/

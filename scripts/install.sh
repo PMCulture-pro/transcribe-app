@@ -75,7 +75,18 @@ GIGAAM_V4_CKPT_MD5="af1027b4fa8b306c7aa1974e4b740fe0"
 GIGAAM_V4_E2E_TOK_SHA256="f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39"
 GIGAAM_V4_RAW_TOK_SHA256="dcbe2598d1b374065091832970593a06065d498a43fbb1787de73e180d0556bc"
 GIGAAM_V4_SIZE="~490 MB"
+# Диктовка (FEAT-9, опционально, WITH_DICTATION=1): программа «Transcribe Dictation» собирается
+# из исходников Swift на этом Mac (нужны Command Line Tools) и работает на GigaAM v4.
+if [ "${WITH_DICTATION:-0}" = "1" ]; then WITH_GIGAAM_V4=1; fi
 if [ "${WITH_GIGAAM_V4:-0}" = "1" ]; then WITH_GIGAAM=1; fi
+# Исходники программы диктовки — для установки без клона репозитория (по одному файлу).
+# При добавлении файла в dictation/Sources/TranscribeDictation — дописать сюда.
+DICTATION_FILES="dictation/Package.swift dictation/Info.plist scripts/build_dictation.sh scripts/dictation_server.py
+dictation/Sources/TranscribeDictation/main.swift dictation/Sources/TranscribeDictation/Settings.swift
+dictation/Sources/TranscribeDictation/ServerClient.swift dictation/Sources/TranscribeDictation/HotkeyMonitor.swift
+dictation/Sources/TranscribeDictation/AudioRecorder.swift dictation/Sources/TranscribeDictation/AudioDevices.swift
+dictation/Sources/TranscribeDictation/Overlay.swift dictation/Sources/TranscribeDictation/Paster.swift
+dictation/Sources/TranscribeDictation/SettingsWindow.swift dictation/Sources/TranscribeDictation/FilesWindow.swift"
 # Разметка спикеров (FEAT-5, ставится вместе с GigaAM в тот же venv): sherpa-onnx +
 # модели, что внутри pyannote/speaker-diarization-3.1, в ONNX (без токена Hugging Face).
 # Источник — релизы k2-fsa/sherpa-onnx на GitHub; версии и SHA256 закреплены.
@@ -135,6 +146,12 @@ if [ "${WITH_GIGAAM_V4:-0}" = "1" ]; then
     echo "    Размер: $GIGAAM_V4_SIZE"
     echo ""
     TOTAL_SIZE="5.1 GB"
+fi
+if [ "${WITH_DICTATION:-0}" = "1" ]; then
+    echo "  ✓ Transcribe Dictation - диктовка: дважды левый ⌥ → текст под курсор, с живым"
+    echo "    черновиком на экране; собирается на этом Mac (Command Line Tools), в ~/Applications"
+    echo "    Размер: ~1 MB"
+    echo ""
 fi
 echo -e "${YELLOW}╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌${NC}"
 echo -e "${GREEN}Общий объем загрузки: ~$TOTAL_SIZE${NC}"
@@ -553,11 +570,64 @@ install_script diarize.py || echo -e "${YELLOW}⚠ diarize.py не получе�
 install_script dictation_server.py || echo -e "${YELLOW}⚠ dictation_server.py не получен — диктовка будет недоступна${NC}"
 echo -e "${GREEN}✓ Скрипт транскрибации готов${NC}"
 
+# --- Диктовка (опционально; только при WITH_DICTATION=1) ------------------------
+install_dictation() {
+    local src f
+    if ! xcode-select -p >/dev/null 2>&1 || ! command -v swift >/dev/null 2>&1; then
+        echo -e "${YELLOW}  Нужны Command Line Tools: выполните xcode-select --install и повторите установку${NC}"
+        return 1
+    fi
+    if [ ! -f "$MODEL_DIR/gigaam/v4_rnnt.ckpt" ]; then
+        echo -e "${YELLOW}  Нет модели GigaAM v4 — диктовка работает на ней${NC}"
+        return 1
+    fi
+    if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/../dictation/Package.swift" ]; then
+        src="$(cd "$SCRIPT_DIR/.." && pwd)"
+        echo "  Исходники: локальный клон ($src)"
+    else
+        src="$(mktemp -d)/transcribe-src"
+        echo "  Скачиваю исходники программы диктовки…"
+        for f in $DICTATION_FILES; do
+            mkdir -p "$src/$(dirname "$f")"
+            curl -fsSL "${RAW_SCRIPTS_URL%/scripts}/$f" -o "$src/$f" || { echo -e "${RED}  ✗ $f${NC}"; return 1; }
+        done
+    fi
+    bash "$src/scripts/build_dictation.sh" --create-cert --open
+}
+
+DICTATION_STATUS="skipped"
+if [ "${WITH_DICTATION:-0}" = "1" ]; then
+    echo "  Устанавливаю Transcribe Dictation (диктовка)..."
+    if install_dictation; then
+        DICTATION_STATUS="ok"
+        echo -e "${GREEN}✓ Диктовка установлена: ~/Applications/Transcribe Dictation.app${NC}"
+    else
+        DICTATION_STATUS="failed"
+        echo -e "${YELLOW}⚠ Диктовка не установилась — транскрибация файлов работает как обычно.${NC}"
+        echo -e "${YELLOW}  Повторить: WITH_DICTATION=1 bash install.sh${NC}"
+    fi
+fi
+
 # Файл настроек (язык, качество, таймкоды, движки) — шаблон создаётся один раз,
 # при переустановке существующий файл не трогаем.
 if SETTINGS_PATH="$(bash "$BIN_DIR/transcribe.sh" --init-settings 2>/dev/null)"; then
     echo -e "${GREEN}✓ Файл настроек: $SETTINGS_PATH${NC}"
 fi
+# GIGAAM_MODEL=v3|v4|both при установке — сразу записать в файл настроек (чтобы правый клик в
+# Finder работал так же, как на другом Mac). Остальные ключи файла не трогаем.
+case "${GIGAAM_MODEL:-}" in
+    v3|v4|both)
+        SETTINGS_FILE="$INSTALL_DIR/settings.txt"
+        if grep -q '^[[:space:]]*GIGAAM_MODEL[[:space:]]*=' "$SETTINGS_FILE" 2>/dev/null; then
+            sed -i '' -E "s/^[[:space:]]*GIGAAM_MODEL[[:space:]]*=.*/GIGAAM_MODEL=$GIGAAM_MODEL/" "$SETTINGS_FILE"
+        else
+            printf '\n# Модель GigaAM (задано при установке): v3 | v4 | both\nGIGAAM_MODEL=%s\n' "$GIGAAM_MODEL" >> "$SETTINGS_FILE"
+        fi
+        echo -e "${GREEN}✓ В настройках: GIGAAM_MODEL=$GIGAAM_MODEL${NC}"
+        ;;
+    "") ;;
+    *) echo -e "${YELLOW}⚠ GIGAAM_MODEL=$GIGAAM_MODEL — неизвестное значение (v3 | v4 | both), пропускаю${NC}" ;;
+esac
 
 # Создание скрипта удаления
 echo "  Создание скрипта удаления..."
@@ -1061,6 +1131,13 @@ if [ "$GIGAAM_STATUS" = "ok" ]; then
     if [ -f "$GIGAAM_MODELS_DIR/v4_rnnt.ckpt" ]; then
         echo "     GigaAM v4: GIGAAM_MODEL=v4 → <имя>.gigaam-v4.txt; GIGAAM_MODEL=both — v3 и v4 рядом"
     fi
+fi
+if [ "$DICTATION_STATUS" = "ok" ]; then
+    echo ""
+    echo "  Диктовка: дважды левый ⌥ → говорите → ещё раз дважды ⌥ — текст под курсором."
+    echo "  При первом запуске выдайте Transcribe Dictation: Микрофон, Универсальный доступ,"
+    echo "  Мониторинг ввода (Системные настройки → Конфиденциальность и безопасность)."
+    echo "  Настройки и расшифровка файлов перетаскиванием — в меню значка волны."
 fi
 echo ""
 echo -e "${YELLOW}💡 Совет:${NC} Первая транскрибация может занять больше времени"
