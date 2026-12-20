@@ -86,7 +86,8 @@ dictation/Sources/TranscribeDictation/main.swift dictation/Sources/TranscribeDic
 dictation/Sources/TranscribeDictation/ServerClient.swift dictation/Sources/TranscribeDictation/HotkeyMonitor.swift
 dictation/Sources/TranscribeDictation/AudioRecorder.swift dictation/Sources/TranscribeDictation/AudioDevices.swift
 dictation/Sources/TranscribeDictation/Overlay.swift dictation/Sources/TranscribeDictation/Paster.swift
-dictation/Sources/TranscribeDictation/SettingsWindow.swift dictation/Sources/TranscribeDictation/FilesWindow.swift"
+dictation/Sources/TranscribeDictation/SettingsWindow.swift dictation/Sources/TranscribeDictation/FilesWindow.swift
+dictation/Sources/TranscribeDictation/Sounds.swift"
 # Разметка спикеров (FEAT-5, ставится вместе с GigaAM в тот же venv): sherpa-onnx +
 # модели, что внутри pyannote/speaker-diarization-3.1, в ONNX (без токена Hugging Face).
 # Источник — релизы k2-fsa/sherpa-onnx на GitHub; версии и SHA256 закреплены.
