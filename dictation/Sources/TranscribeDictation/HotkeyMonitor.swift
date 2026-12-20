@@ -13,6 +13,8 @@ final class HotkeyMonitor {
     var onEscape: (() -> Void)?
     /// Глотать Esc (диктовка идёт) — выставляет AppDelegate.
     var captureEscape = false
+    /// Идёт запись и одиночное нажатие должно её остановить (для двойного нажатия) — выставляет AppDelegate.
+    var singleTapStops = false
 
     private var hotkey: Hotkey
     private var tap: CFMachPort?
@@ -107,7 +109,12 @@ final class HotkeyMonitor {
                 modifierDown = false
                 let hold = now - downAt
                 if hold <= maxHold && !otherKey {
-                    if lastTapAt > 0 && now - lastTapAt <= maxGap {
+                    if singleTapStops {
+                        // Идёт запись: одного короткого нажатия достаточно, чтобы закончить.
+                        singleTapStops = false
+                        lastTapAt = 0
+                        DispatchQueue.main.async { self.onTrigger?() }
+                    } else if lastTapAt > 0 && now - lastTapAt <= maxGap {
                         lastTapAt = 0
                         DispatchQueue.main.async { self.onTrigger?() }
                     } else {

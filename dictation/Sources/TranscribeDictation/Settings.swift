@@ -30,6 +30,12 @@ struct Hotkey: Codable, Equatable {
         (58, "левый ⌥"), (61, "правый ⌥"), (55, "левый ⌘"), (54, "правый ⌘"), (59, "левый ⌃"), (62, "правый ⌃"),
     ]
 
+    /// Подсказка, как остановить запись (на плашке).
+    func stopLabel(singleTap: Bool) -> String {
+        guard kind == "double_tap", singleTap else { return label }
+        return Self.doubleTapKeys.first { $0.code == keyCode }?.name ?? "клавиша \(keyCode)"
+    }
+
     var label: String {
         if kind == "combo" {
             let sym = ["control": "⌃", "option": "⌥", "shift": "⇧", "command": "⌘"]
@@ -62,10 +68,14 @@ struct DictationSettings: Codable {
     var device = "auto"
     /// UID микрофона (CoreAudio); пусто — микрофон по умолчанию в системе.
     var microphone = ""
+    /// Короткие сигналы при старте и остановке записи.
+    var sounds = true
+    /// Для двойного нажатия: останавливать запись одиночным нажатием той же клавиши.
+    var stopSingleTap = true
 
     enum CodingKeys: String, CodingKey {
         case hotkey, model, contextMs = "context_ms", memory, idleMinutes = "idle_minutes"
-        case autoPaste = "auto_paste", history, device, microphone
+        case autoPaste = "auto_paste", history, device, microphone, sounds, stopSingleTap = "stop_single_tap"
     }
 
     init() {}
@@ -82,6 +92,8 @@ struct DictationSettings: Codable {
         history = (try? c.decodeIfPresent(Bool.self, forKey: .history)) ?? d.history
         device = (try? c.decodeIfPresent(String.self, forKey: .device)) ?? d.device
         microphone = (try? c.decodeIfPresent(String.self, forKey: .microphone)) ?? d.microphone
+        sounds = (try? c.decodeIfPresent(Bool.self, forKey: .sounds)) ?? d.sounds
+        stopSingleTap = (try? c.decodeIfPresent(Bool.self, forKey: .stopSingleTap)) ?? d.stopSingleTap
         if ![160, 320, 640].contains(contextMs) { contextMs = d.contextMs }
         if !["keep", "idle", "unload"].contains(memory) { memory = d.memory }
         idleMinutes = max(1, idleMinutes)

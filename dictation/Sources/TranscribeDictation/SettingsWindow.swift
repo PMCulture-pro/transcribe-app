@@ -60,6 +60,7 @@ extension DictationSettings: Equatable {
         a.hotkey == b.hotkey && a.model == b.model && a.contextMs == b.contextMs && a.memory == b.memory
             && a.idleMinutes == b.idleMinutes && a.autoPaste == b.autoPaste && a.history == b.history
             && a.device == b.device && a.microphone == b.microphone
+            && a.sounds == b.sounds && a.stopSingleTap == b.stopSingleTap
     }
 }
 
@@ -79,6 +80,7 @@ struct SettingsView: View {
                     }
                     Text("Два коротких нажатия подряд, без других клавиш между ними. Нужен «Мониторинг ввода».")
                         .font(.caption).foregroundColor(.secondary)
+                    Toggle("Останавливать одиночным нажатием", isOn: $model.s.stopSingleTap)
                 } else {
                     HStack {
                         Text("Сочетание")
@@ -90,6 +92,7 @@ struct SettingsView: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
                 Text("Esc во время диктовки — отмена.").font(.caption).foregroundColor(.secondary)
+                Toggle("Звуковые сигналы при старте и остановке", isOn: $model.s.sounds)
             }
 
             Section("Распознавание") {

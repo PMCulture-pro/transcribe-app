@@ -17,6 +17,8 @@ final class AudioRecorder {
     private var converter: AVAudioConverter?
     private var observer: NSObjectProtocol?
     private var microphoneUID = ""
+    /// Сколько сэмплов (16 кГц) в начале записи заменить тишиной — там звучит сигнал старта.
+    private var muteLeft = 0
     private let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
     private(set) var running = false
 
@@ -29,10 +31,12 @@ final class AudioRecorder {
         }
     }
 
-    /// `microphoneUID` пустой — микрофон по умолчанию.
-    func start(microphoneUID: String) throws {
+    /// `microphoneUID` пустой — микрофон по умолчанию. `muteFirst` — секунды тишины в начале
+    /// (сигнал старта не должен попасть в распознавание).
+    func start(microphoneUID: String, muteFirst: TimeInterval = 0) throws {
         guard !running else { return }
         self.microphoneUID = microphoneUID
+        muteLeft = Int(muteFirst * 16_000)
         try startEngine()
         running = true
     }
@@ -80,7 +84,13 @@ final class AudioRecorder {
                 return buffer
             }
             guard error == nil, out.frameLength > 0, let ch = out.int16ChannelData else { return }
-            self.onChunk?(Data(bytes: ch[0], count: Int(out.frameLength) * 2))
+            let frames = Int(out.frameLength)
+            if self.muteLeft > 0 {
+                let m = min(self.muteLeft, frames)
+                for i in 0..<m { ch[0][i] = 0 }
+                self.muteLeft -= m
+            }
+            self.onChunk?(Data(bytes: ch[0], count: frames * 2))
         }
         engine.prepare()
         do {

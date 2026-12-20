@@ -109,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fresh = DictationSettings.load()   // ручные правки dictation.json — со следующей диктовки
         if fresh != settings { settingsModel.s = fresh } else { server.update(settings: settings) }
         let m = overlay.model
-        m.hotkeyLabel = settings.hotkey.label
+        m.hotkeyLabel = settings.hotkey.stopLabel(singleTap: settings.stopSingleTap)
         m.text = ""
         m.message = ""
         m.draftAvailable = !settings.model.hasPrefix("v3")
@@ -119,11 +119,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelledWhileStarting = false
         state = .starting
         hotkeys.captureEscape = true
+        hotkeys.singleTapStops = settings.stopSingleTap && settings.hotkey.kind == "double_tap"
         overlay.show()
         setStatusIcon(recording: true)
+        if settings.sounds { Sounds.playStart() }
 
         do {
-            try recorder.start(microphoneUID: settings.microphone)
+            try recorder.start(microphoneUID: settings.microphone,
+                               muteFirst: settings.sounds ? Sounds.startDuration : 0)
         } catch {
             fail(error.localizedDescription)
             return
@@ -178,6 +181,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func finish() {
         recorder.stop()
+        hotkeys.singleTapStops = false
+        if settings.sounds { Sounds.playStop() }
         let wasStarting = state == .starting
         state = .finishing
         overlay.model.phase = .finishing
@@ -187,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func cancel() {
         guard state != .idle else { return }
         recorder.stop()
+        if settings.sounds && state != .finishing { Sounds.playStop() }
         if state == .starting { cancelledWhileStarting = true }
         session?.markFinished()
         session?.cancel()
@@ -220,6 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showError(_ message: String) {
+        hotkeys.singleTapStops = false
         overlay.model.message = message
         overlay.model.phase = .error
         overlay.show()
@@ -230,6 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func reset(hideAfter delay: TimeInterval = 0) {
+        hotkeys.singleTapStops = false
         session = nil
         pendingAudio = []
         state = .idle

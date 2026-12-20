@@ -109,6 +109,8 @@ if [ "$DO_INSTALL" = "1" ]; then
     # Запущенную копию программы и сервер останавливаем, чтобы подхватились новые версии.
     pkill -x TranscribeDictation 2>/dev/null || true
     pkill -f "Transcribe/bin/dictation_server.py" 2>/dev/null || true
+    # Ждём, пока старая копия завершится: иначе open попадёт в уходящий процесс (ошибка -600).
+    for _ in $(seq 1 30); do pgrep -x TranscribeDictation >/dev/null || break; sleep 0.1; done
     mkdir -p "$DEST_DIR"
     rm -rf "${DEST_DIR:?}/$APP_NAME"
     cp -R "$APP" "$DEST_DIR/"
