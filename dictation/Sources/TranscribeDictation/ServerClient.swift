@@ -69,6 +69,25 @@ final class SocketConnection {
         return write(frame)
     }
 
+    /// Таймаут чтения (секунды): read() вернёт ошибку, если данных нет дольше.
+    func setReadTimeout(_ seconds: TimeInterval) {
+        var tv = timeval(tv_sec: Int(seconds), tv_usec: Int32((seconds - floor(seconds)) * 1_000_000))
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    }
+
+    /// Прочитать всё до закрытия соединения; nil — таймаут или ошибка.
+    func readToEnd() -> Data? {
+        var out = buffer
+        buffer.removeAll()
+        var chunk = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n == 0 { return out }
+            if n < 0 { return nil }
+            out.append(contentsOf: chunk[0..<n])
+        }
+    }
+
     /// Блокирующее чтение одной строки JSON; nil — соединение закрыто.
     func readJSON() -> [String: Any]? {
         while true {

@@ -87,7 +87,15 @@ dictation/Sources/TranscribeDictation/ServerClient.swift dictation/Sources/Trans
 dictation/Sources/TranscribeDictation/AudioRecorder.swift dictation/Sources/TranscribeDictation/AudioDevices.swift
 dictation/Sources/TranscribeDictation/Overlay.swift dictation/Sources/TranscribeDictation/Paster.swift
 dictation/Sources/TranscribeDictation/SettingsWindow.swift dictation/Sources/TranscribeDictation/FilesWindow.swift
-dictation/Sources/TranscribeDictation/Sounds.swift"
+dictation/Sources/TranscribeDictation/Sounds.swift dictation/Sources/TranscribeDictation/SmartText.swift"
+# Умная обработка диктовки (FEAT-4, опционально, WITH_SMART_TEXT=1): локальная языковая модель в llama.cpp
+# убирает повторы и оговорки. Модели (GGUF, Q4_K_M) — с Hugging Face по закреплённой ревизии, SHA256 сверен.
+# SMART_MODELS — какие скачать (по умолчанию обе): t-lite-2.1 (T-Bank, 8B, 5.0 ГБ) | qwen3-4b (Alibaba, 2.5 ГБ).
+SMART_MODELS="${SMART_MODELS:-t-lite-2.1 qwen3-4b}"
+SMART_TLITE_URL="https://huggingface.co/t-tech/T-lite-it-2.1-GGUF/resolve/fc10186e59064c2e74f59c3d5dbce233931b3b81/T-lite-it-2.1-Q4_K_M.gguf"
+SMART_TLITE_SHA256="68c75f5940c36baca18113058ad3d55f6d1d3e1123a8053bb4bba8481805c960"
+SMART_QWEN_URL="https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+SMART_QWEN_SHA256="3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
 # Разметка спикеров (FEAT-5, ставится вместе с GigaAM в тот же venv): sherpa-onnx +
 # модели, что внутри pyannote/speaker-diarization-3.1, в ONNX (без токена Hugging Face).
 # Источник — релизы k2-fsa/sherpa-onnx на GitHub; версии и SHA256 закреплены.
@@ -147,6 +155,12 @@ if [ "${WITH_GIGAAM_V4:-0}" = "1" ]; then
     echo "    Размер: $GIGAAM_V4_SIZE"
     echo ""
     TOTAL_SIZE="5.1 GB"
+fi
+if [ "${WITH_SMART_TEXT:-0}" = "1" ]; then
+    echo "  ✓ Умная обработка диктовки - локальная языковая модель (llama.cpp) убирает"
+    echo "    повторы и оговорки перед вставкой; модели: $SMART_MODELS"
+    echo "    Размер: до 7.5 GB (T-lite 2.1 — 5.0 GB, Qwen3 4B — 2.5 GB)"
+    echo ""
 fi
 if [ "${WITH_DICTATION:-0}" = "1" ]; then
     echo "  ✓ Transcribe Dictation - диктовка: дважды левый ⌥ → текст под курсор, с живым"
@@ -595,6 +609,39 @@ install_dictation() {
     fi
     bash "$src/scripts/build_dictation.sh" --create-cert --open
 }
+
+# --- Умная обработка (опционально; только при WITH_SMART_TEXT=1) ----------------
+install_smart_text() {
+    local dir="$MODEL_DIR/llm" id url sha file
+    if ! command -v llama-server >/dev/null 2>&1; then
+        echo "  Устанавливаю llama.cpp через Homebrew..."
+        brew install -q llama.cpp || return 1
+    fi
+    mkdir -p "$dir"
+    for id in $SMART_MODELS; do
+        case "$id" in
+            t-lite-2.1) url="$SMART_TLITE_URL"; sha="$SMART_TLITE_SHA256"; file="t-lite-it-2.1-q4_k_m.gguf" ;;
+            qwen3-4b)   url="$SMART_QWEN_URL";  sha="$SMART_QWEN_SHA256";  file="qwen3-4b-instruct-2507-q4_k_m.gguf" ;;
+            *) echo -e "${YELLOW}  ⚠ Неизвестная модель «$id» — пропускаю${NC}"; continue ;;
+        esac
+        if [ -f "$dir/$file" ] && verify_sha "$dir/$file" "$sha"; then
+            echo -e "${GREEN}  ✓ Модель $id уже скачана и проверена${NC}"
+            continue
+        fi
+        echo "  Скачиваю модель $id..."
+        if curl -fL -C - -# -o "$dir/$file.part" "$url" && verify_sha "$dir/$file.part" "$sha"; then
+            mv -f "$dir/$file.part" "$dir/$file"
+            echo -e "${GREEN}  ✓ Модель $id скачана (SHA256 совпадает)${NC}"
+        else
+            echo -e "${YELLOW}  ⚠ Модель $id не скачалась или не прошла проверку — повторите установку (докачается)${NC}"
+        fi
+    done
+}
+
+if [ "${WITH_SMART_TEXT:-0}" = "1" ]; then
+    echo "  Устанавливаю умную обработку диктовки..."
+    install_smart_text || echo -e "${YELLOW}⚠ Умная обработка не установилась — диктовка работает без неё${NC}"
+fi
 
 DICTATION_STATUS="skipped"
 if [ "${WITH_DICTATION:-0}" = "1" ]; then
@@ -1139,6 +1186,9 @@ if [ "$DICTATION_STATUS" = "ok" ]; then
     echo "  При первом запуске выдайте Transcribe Dictation: Микрофон, Универсальный доступ,"
     echo "  Мониторинг ввода (Системные настройки → Конфиденциальность и безопасность)."
     echo "  Настройки и расшифровка файлов перетаскиванием — в меню значка волны."
+    if [ "${WITH_SMART_TEXT:-0}" = "1" ]; then
+        echo "  Умная обработка текста включается в меню (✨) или в настройках; ⇧ при остановке — для одной фразы."
+    fi
 fi
 echo ""
 echo -e "${YELLOW}💡 Совет:${NC} Первая транскрибация может занять больше времени"

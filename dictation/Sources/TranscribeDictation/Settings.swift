@@ -72,10 +72,16 @@ struct DictationSettings: Codable {
     var sounds = true
     /// Для двойного нажатия: останавливать запись одиночным нажатием той же клавиши.
     var stopSingleTap = true
+    /// «Умная» обработка: локальная модель убирает повторы и оговорки перед вставкой.
+    /// ⇧ при остановке записи переключает её для одной фразы.
+    var smartText = false
+    /// Модель обработки: "t-lite-2.1" | "qwen3-4b" (см. SmartModels).
+    var smartModel = "t-lite-2.1"
 
     enum CodingKeys: String, CodingKey {
         case hotkey, model, contextMs = "context_ms", memory, idleMinutes = "idle_minutes"
         case autoPaste = "auto_paste", history, device, microphone, sounds, stopSingleTap = "stop_single_tap"
+        case smartText = "smart_text", smartModel = "smart_model"
     }
 
     init() {}
@@ -94,6 +100,9 @@ struct DictationSettings: Codable {
         microphone = (try? c.decodeIfPresent(String.self, forKey: .microphone)) ?? d.microphone
         sounds = (try? c.decodeIfPresent(Bool.self, forKey: .sounds)) ?? d.sounds
         stopSingleTap = (try? c.decodeIfPresent(Bool.self, forKey: .stopSingleTap)) ?? d.stopSingleTap
+        smartText = (try? c.decodeIfPresent(Bool.self, forKey: .smartText)) ?? d.smartText
+        smartModel = (try? c.decodeIfPresent(String.self, forKey: .smartModel)) ?? d.smartModel
+        if SmartModels.model(smartModel) == nil { smartModel = d.smartModel }
         if ![160, 320, 640].contains(contextMs) { contextMs = d.contextMs }
         if !["keep", "idle", "unload"].contains(memory) { memory = d.memory }
         idleMinutes = max(1, idleMinutes)
@@ -135,14 +144,16 @@ struct DictationSettings: Codable {
 
 /// История диктовок: JSON Lines, только локально, файл доступен лишь пользователю (0600).
 enum History {
-    static func append(text: String, audio: Double, model: String) {
+    /// `raw` — исходный текст, если вставлен обработанный моделью (`smartModel`).
+    static func append(text: String, audio: Double, model: String, raw: String? = nil, smartModel: String? = nil) {
         let fm = FileManager.default
         try? fm.createDirectory(at: Paths.historyDir, withIntermediateDirectories: true,
                                 attributes: [.posixPermissions: 0o700])
-        let row: [String: Any] = [
+        var row: [String: Any] = [
             "ts": ISO8601DateFormatter().string(from: Date()),
             "text": text, "audio": (audio * 100).rounded() / 100, "model": model,
         ]
+        if let raw, raw != text { row["raw"] = raw; row["smart_model"] = smartModel ?? "" }
         guard var line = try? JSONSerialization.data(withJSONObject: row, options: []) else { return }
         line.append(0x0A)
         let path = Paths.history.path
@@ -155,7 +166,7 @@ enum History {
         try? h.write(contentsOf: line)
     }
 
-    struct Entry { let date: Date?; let text: String }
+    struct Entry { let date: Date?; let text: String; let raw: String? }
 
     /// Последние `limit` записей, новые первыми.
     static func recent(_ limit: Int) -> [Entry] {
@@ -166,7 +177,8 @@ enum History {
             guard out.count < limit else { break }
             if let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                let text = obj["text"] as? String, !text.isEmpty {
-                out.append(Entry(date: (obj["ts"] as? String).flatMap { iso.date(from: $0) }, text: text))
+                out.append(Entry(date: (obj["ts"] as? String).flatMap { iso.date(from: $0) }, text: text,
+                                 raw: obj["raw"] as? String))
             }
         }
         return out
