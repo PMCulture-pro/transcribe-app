@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Состояние плашки диктовки.
 final class OverlayModel: ObservableObject {
-    enum Phase { case starting, recording, finishing, error }
+    enum Phase { case starting, recording, finishing, polishing, error }
     @Published var phase: Phase = .starting
     @Published var text = ""
     @Published var message = ""
@@ -11,6 +11,10 @@ final class OverlayModel: ObservableObject {
     @Published var hotkeyLabel = ""
     @Published var draftAvailable = true
     @Published var device = ""
+    @Published var smart = false        // для этой фразы включена умная обработка
+    @Published var note = ""            // строка-пояснение под текстом (например, обработка не удалась)
+    var raw = ""                        // исходный текст на время обработки
+    var audio = 0.0
 
     func push(level: Float) {
         levels.removeFirst()
@@ -49,14 +53,17 @@ struct OverlayView: View {
         case .starting: return "Запускаю распознавание…"
         case .recording:
             let mic = model.device.isEmpty ? "" : "🎙 \(model.device) · "
-            return "\(mic)\(model.hotkeyLabel) — готово · Esc — отмена"
-        case .finishing: return "Распознаю целиком…"
+            let sm = model.smart ? "✨ " : ""
+            return "\(sm)\(mic)\(model.hotkeyLabel) — готово · Esc — отмена"
+        case .finishing: return model.smart ? "Распознаю целиком… затем ✨ обработка" : "Распознаю целиком…"
+        case .polishing: return "✨ Привожу текст в порядок… · Esc — вставить как есть"
         case .error: return "Ошибка"
         }
     }
 
     private var bodyText: String {
         if model.phase == .error { return model.message }
+        if !model.note.isEmpty { return model.note }
         if !model.text.isEmpty { return model.text }
         if model.phase == .recording || model.phase == .starting {
             return model.draftAvailable ? "Говорите…" : "Говорите… (у этой модели нет живого черновика)"
@@ -81,7 +88,7 @@ struct OverlayView: View {
                 }
             }
             .animation(.linear(duration: 0.08), value: model.levels)
-        case .finishing:
+        case .finishing, .polishing:
             ProgressView().controlSize(.small).colorScheme(.dark)
         case .error:
             Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.yellow).font(.system(size: 22))

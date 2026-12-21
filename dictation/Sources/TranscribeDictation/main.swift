@@ -7,7 +7,7 @@ import SwiftUI
 /// Горячая клавиша → запись → живой черновик на плашке → горячая клавиша → чистовик под курсор.
 /// Всё локально: звук идёт только в локальный сервер распознавания через unix-сокет.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private enum State { case idle, starting, recording, finishing }
+    private enum State { case idle, starting, recording, finishing, polishing }
 
     private var settings = DictationSettings.load()
     private lazy var server = ServerManager(settings: settings)
@@ -30,6 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSHostingView(rootView: SettingsView(model: self.settingsModel))
     }
     private let filesModel = FilesModel()
+    private let smart = SmartTextEngine()
+    private var smartThisPhrase = false          // обработка для текущей фразы (настройка, ⇧ переключает)
+    private var polishToken = 0                  // ответ модели для отменённой обработки игнорируется
     private lazy var filesWindow = WindowHost(title: "Расшифровка файлов") { [unowned self] in
         NSHostingView(rootView: FilesView(model: self.filesModel))
     }
@@ -54,12 +57,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { self?.overlay.model.push(level: level) }
         }
         recorder.onDevice = { [weak self] name in self?.overlay.model.device = name }
+        configureSmartMemory()
+    }
+
+    /// Модель обработки в памяти — по той же настройке, что и распознавание.
+    private func configureSmartMemory() {
+        guard settings.smartText else { smart.cancelIdleUnload(); return }
+        switch settings.memory {
+        case "keep": smart.cancelIdleUnload(); smart.preload(settings: settings)
+        case "idle": smart.scheduleIdleUnload(minutes: settings.idleMinutes)
+        default: smart.cancelIdleUnload()
+        }
     }
 
     /// Настройки поменяли в окне — применяем сразу, без перезапуска программы.
     private func apply(_ new: DictationSettings, old: DictationSettings) {
         settings = new
         hotkeys.update(hotkey: new.hotkey)
+        if new.smartText != old.smartText || new.smartModel != old.smartModel || new.memory != old.memory
+            || new.idleMinutes != old.idleMinutes {
+            if !new.smartText || new.smartModel != old.smartModel { smart.stop() }
+            configureSmartMemory()
+        }
         if new.hotkey.kind == "double_tap" && !hotkeys.tapActive { startHotkeys() }
         refreshMenu()
         guard new.serverDiffers(from: old) else { return }
@@ -74,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         server.stop()
+        smart.stop()
     }
 
     // MARK: Горячая клавиша и разрешение «Мониторинг ввода»
@@ -101,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch state {
         case .idle: begin()
         case .starting, .recording: finish()
-        case .finishing: break
+        case .finishing, .polishing: break
         }
     }
 
@@ -110,6 +130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if fresh != settings { settingsModel.s = fresh } else { server.update(settings: settings) }
         let m = overlay.model
         m.hotkeyLabel = settings.hotkey.stopLabel(singleTap: settings.stopSingleTap)
+        m.smart = settings.smartText
+        m.note = ""
         m.text = ""
         m.message = ""
         m.draftAvailable = !settings.model.hasPrefix("v3")
@@ -182,6 +204,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func finish() {
         recorder.stop()
         hotkeys.singleTapStops = false
+        // ⇧ в момент остановки — обработка наоборот, только для этой фразы (кроме сочетаний с ⇧).
+        let shift = NSEvent.modifierFlags.contains(.shift)
+            && !(settings.hotkey.kind == "combo" && settings.hotkey.modifiers.contains("shift"))
+        smartThisPhrase = settings.smartText != shift
+        overlay.model.smart = smartThisPhrase
         if settings.sounds { Sounds.playStop() }
         let wasStarting = state == .starting
         state = .finishing
@@ -191,6 +218,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func cancel() {
         guard state != .idle else { return }
+        if state == .polishing {
+            // Esc во время обработки — вставить исходный текст, ответ модели не ждать.
+            polishToken += 1
+            insert(text: overlay.model.raw, raw: nil, audio: overlay.model.audio)
+            return
+        }
         recorder.stop()
         if settings.sounds && state != .finishing { Sounds.playStop() }
         if state == .starting { cancelledWhileStarting = true }
@@ -202,8 +235,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func deliver(text: String, audio: Double) {
         session?.markFinished()
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Короткую фразу (до 4 слов) обрабатывать незачем — вставляем сразу.
+        if smartThisPhrase && clean.split(separator: " ").count >= 4 {
+            polish(clean, audio: audio)
+            return
+        }
+        insert(text: clean, raw: nil, audio: audio)
+    }
+
+    /// Умная обработка: показываем исходный текст, ждём модель (до 20 с), вставляем результат или исходный.
+    private func polish(_ raw: String, audio: Double) {
+        state = .polishing
+        let m = overlay.model
+        m.raw = raw
+        m.audio = audio
+        m.text = raw
+        m.phase = .polishing
+        polishToken += 1
+        let token = polishToken
+        smart.polish(raw, settings: settings, timeout: 20) { [weak self] result in
+            guard let self, self.state == .polishing, token == self.polishToken else { return }
+            switch result {
+            case .success(let fixed):
+                self.insert(text: fixed, raw: raw, audio: audio)
+            case .failure(let err):
+                NSLog("Умная обработка не удалась: %@", err.localizedDescription)
+                self.overlay.model.note = "Обработка не удалась (\(err.localizedDescription)) — вставлен исходный текст"
+                self.insert(text: raw, raw: nil, audio: audio, hideAfter: 3)
+            }
+        }
+    }
+
+    private func insert(text clean: String, raw: String?, audio: Double, hideAfter: TimeInterval? = nil) {
         if !clean.isEmpty {
-            if settings.history { History.append(text: clean, audio: audio, model: settings.model) }
+            if settings.history {
+                History.append(text: clean, audio: audio, model: settings.model,
+                               raw: raw, smartModel: raw == nil ? nil : settings.smartModel)
+            }
             if settings.autoPaste {
                 if !Paster.paste(clean + " ") {
                     showError("Нет «Универсального доступа» — текст в буфере обмена, вставьте Cmd+V")
@@ -215,7 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             overlay.model.text = clean
         }
-        reset(hideAfter: clean.isEmpty ? 0 : 0.25)
+        reset(hideAfter: hideAfter ?? (clean.isEmpty ? 0 : 0.25))
     }
 
     private func fail(_ message: String) {
@@ -278,6 +346,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if AVCaptureDevice.authorizationStatus(for: .audio) == .denied {
             menu.addItem(item("⚠︎ Нет доступа к микрофону — открыть настройки…", #selector(openMicrophone)))
         }
+        let smartItem = item("✨ Умная обработка текста (⇧ при остановке — для одной фразы)", #selector(toggleSmart))
+        smartItem.state = settings.smartText ? .on : .off
+        menu.addItem(smartItem)
         menu.addItem(.separator())
         menu.addItem(item("Расшифровать файлы…", #selector(openFiles)))
         menu.addItem(.separator())
@@ -292,6 +363,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let i = item(when + short, #selector(copyHistoryItem(_:)))
             i.representedObject = e.text
             i.indentationLevel = 1
+            menu.addItem(i)
+        }
+        if let raw = recent.first?.raw {
+            let i = item("Скопировать исходный вариант последней (до обработки)", #selector(copyHistoryItem(_:)))
+            i.representedObject = raw
             menu.addItem(i)
         }
         if !recent.isEmpty {
@@ -323,6 +399,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openFiles() { filesWindow.show() }
+
+    @objc private func toggleSmart() {
+        var s = settings
+        s.smartText.toggle()
+        settingsModel.s = s   // сохранит и применит через apply()
+    }
 
     @objc private func openHistory() {
         if !FileManager.default.fileExists(atPath: Paths.history.path) { NSSound.beep(); return }

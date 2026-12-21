@@ -61,6 +61,7 @@ extension DictationSettings: Equatable {
             && a.idleMinutes == b.idleMinutes && a.autoPaste == b.autoPaste && a.history == b.history
             && a.device == b.device && a.microphone == b.microphone
             && a.sounds == b.sounds && a.stopSingleTap == b.stopSingleTap
+            && a.smartText == b.smartText && a.smartModel == b.smartModel
     }
 }
 
@@ -113,7 +114,22 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Модель в памяти (~900 МБ)") {
+            Section("Умная обработка текста") {
+                Toggle("Убирать повторы, оговорки и брошенные фразы перед вставкой", isOn: $model.s.smartText)
+                Picker("Модель", selection: $model.s.smartModel) {
+                    ForEach(SmartModels.all, id: \.id) { m in
+                        Text(SmartModels.installed(m.id) ? m.title : "\(m.title) — не скачана").tag(m.id)
+                    }
+                }
+                Text("Локальная модель на этом Mac. ⇧ при остановке записи — переключить обработку для одной фразы. "
+                     + "Исходный текст сохраняется в истории; если модель не справилась — вставится исходный.")
+                    .font(.caption).foregroundColor(.secondary)
+                if SmartModels.serverBinary == nil {
+                    Text("Нет llama-server: brew install llama.cpp").font(.caption).foregroundColor(.orange)
+                }
+            }
+
+            Section("Модели в памяти (распознавание ~900 МБ, обработка 3–6 ГБ)") {
                 Picker("Режим", selection: $model.s.memory) {
                     Text("Держать всегда — каждая фраза сразу").tag("keep")
                     Text("Выгружать при простое").tag("idle")

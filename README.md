@@ -61,8 +61,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/PMCulture-pro/transcribe-app
 `.gigaam-v4.txt`):
 
 ```bash
-WITH_DICTATION=1 GIGAAM_MODEL=both bash <(curl -fsSL https://raw.githubusercontent.com/PMCulture-pro/transcribe-app/main/scripts/install.sh)
+WITH_DICTATION=1 WITH_SMART_TEXT=1 GIGAAM_MODEL=both bash <(curl -fsSL https://raw.githubusercontent.com/PMCulture-pro/transcribe-app/main/scripts/install.sh)
 ```
+
+`WITH_SMART_TEXT=1` — модели для умной обработки диктовки (+7,5 ГБ; без него всё остальное работает).
 
 1. Если ещё нет Command Line Tools — сначала `xcode-select --install` (нужны для сборки диктовки на этом Mac).
 2. Установщик покажет, что будет скачано (~5 GB), и спросит подтверждение.
@@ -331,6 +333,14 @@ bash scripts/build_dictation.sh --create-cert --open
 сочетание), модель (GigaAM v4 с живым черновиком / v3), задержка черновика (160/320/640 мс), модель в памяти
 (держать всегда / выгружать при простое / после каждой диктовки), микрофон, автовставка, история, запуск при
 входе. Хранятся в `~/Library/Application Support/Transcribe/dictation.json`.
+
+**✨ Умная обработка текста** (по желанию) — перед вставкой локальная языковая модель убирает повторы, слова-паразиты,
+оговорки и брошенные начала фраз («давай в среду, нет, в четверг» → «давай в четверг»), ничего не добавляя от себя.
+Включается галочкой в меню или в настройках; **⇧ при остановке записи** — переключить обработку только для этой фразы;
+**Esc** во время обработки — вставить как есть. Исходный текст остаётся в истории (меню → «Скопировать исходный
+вариант последней»). Модели на выбор: **T-lite 2.1** (8B, Т-Банк, лучше русский, 5 ГБ) и **Qwen3 4B** (быстрее,
+2,5 ГБ); работают в llama.cpp через файл-сокет в папке приложения — текст не покидает Mac. Установка:
+добавьте `WITH_SMART_TEXT=1` к команде установки (можно ограничить одной моделью: `SMART_MODELS=qwen3-4b`).
 
 **История** — последние 10 диктовок прямо в меню (щелчок — скопировать), вся — в
 `~/Library/Application Support/Transcribe/dictation/history.jsonl`, только на этом Mac; очистка — в меню и в настройках.
