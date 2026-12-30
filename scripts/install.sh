@@ -81,7 +81,7 @@ if [ "${WITH_DICTATION:-0}" = "1" ]; then WITH_GIGAAM_V4=1; fi
 if [ "${WITH_GIGAAM_V4:-0}" = "1" ]; then WITH_GIGAAM=1; fi
 # Исходники программы диктовки — для установки без клона репозитория (по одному файлу).
 # При добавлении файла в dictation/Sources/TranscribeDictation — дописать сюда.
-DICTATION_FILES="dictation/Package.swift dictation/Info.plist scripts/build_dictation.sh scripts/dictation_server.py
+DICTATION_FILES="dictation/Package.swift dictation/Info.plist dictation/Icon/AppIcon.icns scripts/build_dictation.sh scripts/dictation_server.py
 dictation/Sources/TranscribeDictation/main.swift dictation/Sources/TranscribeDictation/Settings.swift
 dictation/Sources/TranscribeDictation/ServerClient.swift dictation/Sources/TranscribeDictation/HotkeyMonitor.swift
 dictation/Sources/TranscribeDictation/AudioRecorder.swift dictation/Sources/TranscribeDictation/AudioDevices.swift

@@ -46,9 +46,10 @@ BIN="$PKG/.build/release/TranscribeDictation"
 
 echo "→ Сборка $APP_NAME…"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/TranscribeDictation"
 cp "$PKG/Info.plist" "$APP/Contents/Info.plist"
+cp "$PKG/Icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"  # рисует dictation/Icon/make_icon.swift
 
 have_identity() { grep -q "\"$IDENTITY_NAME\"" <<< "$(security find-identity -p codesigning 2>/dev/null)"; }
 
