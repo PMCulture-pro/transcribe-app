@@ -179,8 +179,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 520, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)  // не влезло — прокрутка
     }
 
     private var kindBinding: Binding<String> {
@@ -283,9 +282,12 @@ final class WindowHost {
     private var window: NSWindow?
     private let title: String
     private let make: () -> NSView
+    /// Желаемый размер содержимого для окон, которые можно растягивать; nil — размер задаёт содержимое.
+    private let resizable: NSSize?
 
-    init(title: String, make: @escaping () -> NSView) {
+    init(title: String, resizable: NSSize? = nil, make: @escaping () -> NSView) {
         self.title = title
+        self.resizable = resizable
         self.make = make
     }
 
@@ -296,10 +298,26 @@ final class WindowHost {
             w.title = title
             w.isReleasedWhenClosed = false
             w.contentView = make()
+            if let size = resizable {
+                w.styleMask.insert(.resizable)
+                w.setContentSize(size)
+            }
             w.center()
             window = w
         }
+        if resizable != nil { fitToScreen() }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Окно целиком в видимой части экрана (без строки меню и Dock) — и после смены монитора или масштаба.
+    private func fitToScreen() {
+        guard let w = window, let area = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
+        var f = w.frame
+        f.size.width = min(f.width, area.width)
+        f.size.height = min(f.height, area.height)
+        f.origin.x = min(max(f.minX, area.minX), area.maxX - f.width)
+        f.origin.y = min(max(f.minY, area.minY), area.maxY - f.height)
+        if f != w.frame { w.setFrame(f, display: true) }
     }
 }

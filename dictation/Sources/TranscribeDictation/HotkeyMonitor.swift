@@ -53,7 +53,10 @@ final class HotkeyMonitor {
     // MARK: CGEventTap: двойное нажатие модификатора и Esc
 
     private func installTap() -> Bool {
-        if tap != nil { return true }
+        if tapActive { return true }
+        // Перехват, созданный до выдачи разрешения, macOS держит выключенным — он не оживёт, нужен новый.
+        removeTap()
+        guard CGPreflightListenEventAccess() || AXIsProcessTrusted() else { return false }
         let mask = CGEventMask(1 << CGEventType.flagsChanged.rawValue) | CGEventMask(1 << CGEventType.keyDown.rawValue)
         let callback: CGEventTapCallBack = { _, type, event, _ in
             guard let me = HotkeyMonitor.current else { return Unmanaged.passUnretained(event) }
@@ -68,7 +71,15 @@ final class HotkeyMonitor {
         source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        if !tapActive { removeTap(); return false }
         return true
+    }
+
+    private func removeTap() {
+        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        if let tap { CFMachPortInvalidate(tap) }
+        source = nil
+        tap = nil
     }
 
     private static let deviceMask: [Int64: UInt64] = [

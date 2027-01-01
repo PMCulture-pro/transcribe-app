@@ -26,8 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.onChange = { [weak self] new, old in self?.apply(new, old: old) }
         return m
     }()
-    private lazy var settingsWindow = WindowHost(title: "Настройки диктовки") { [unowned self] in
-        NSHostingView(rootView: SettingsView(model: self.settingsModel))
+    private lazy var settingsWindow = WindowHost(title: "Настройки диктовки",
+                                                     resizable: NSSize(width: 520, height: 1150)) { [unowned self] in
+        let v = NSHostingView(rootView: SettingsView(model: self.settingsModel))
+        v.sizingOptions = [.minSize]   // иначе содержимое навязывает окну свою полную высоту
+        return v
     }
     private let filesModel = FilesModel()
     private let smart = SmartTextEngine()
